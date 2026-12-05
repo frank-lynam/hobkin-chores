@@ -1,0 +1,202 @@
+#!/usr/bin/env python3
+"""project.py [--dry-run]: the approved epics ($HOBKIN_WORK/weaver/epics.json) and their stories (stories.jsonl) as a
+Microsoft Project plan, in Project's own XML (MSPDI: File, Open in Project, pick the .xml), at
+$HOBKIN_WORK/weaver/<plan_name>.xml. Epics are summary tasks with their stories under them, teams are resources.
+
+With $CHORE_SCHEDULE = points: a story takes its points / $CHORE_POINTS_PER_DAY days ($CHORE_UNPOINTED_DAYS without
+points), a team's stories in an epic come one after another, and an epic starts when the epics it depends on are
+done, from $CHORE_START (default: next Monday). With none: the structure only (every story a day, estimated, no
+links). Also keeps the epics as approved-epics.json, so the next run keeps their ids.
+
+  --dry-run  what it would write (epics, stories, teams, where the plan ends); nothing written"""
+import json
+import os
+import re
+import shutil
+import sys
+import xml.etree.ElementTree as ET
+from datetime import date, datetime, timedelta
+
+WORK = os.path.join(os.environ.get("HOBKIN_WORK", "."), "weaver")
+NS = "http://schemas.microsoft.com/project"
+
+
+def setting(name, default):
+    return os.environ.get(f"CHORE_{name}") or default
+
+
+def next_monday():
+    d = date.today() + timedelta(days=1)
+    while d.weekday() != 0:
+        d += timedelta(days=1)
+    return d
+
+
+def add_workdays(d, n):
+    """The date n working days (Monday to Friday) after d (fractions round up)."""
+    n = int(-(-n // 1))
+    while n > 0:
+        d += timedelta(days=1)
+        if d.weekday() < 5:
+            n -= 1
+    return d
+
+
+def plan(epics, stories, per_day, unpointed):
+    """(days per story, the predecessor of each story within its epic and team, and each epic's (start, finish) in
+    working days from the plan's start): the schedule Project will work out from this file."""
+    days = {k: (s["points"] / per_day if s["points"] else unpointed) for k, s in stories.items()}
+    prev, span = {}, {}
+    order, done = [], set()
+    by_id = {e["id"]: e for e in epics}
+
+    def visit(i):
+        if i in done:
+            return
+        done.add(i)
+        for d in by_id[i].get("depends_on") or []:
+            if d in by_id:
+                visit(d)
+        order.append(i)
+    for e in epics:
+        visit(e["id"])
+    for i in order:
+        e = by_id[i]
+        start = max([span[d][1] for d in e.get("depends_on") or [] if d in span] or [0])
+        lanes = {}
+        for k in e.get("stories") or []:
+            team = (stories.get(k) or {}).get("team") or ""
+            if team in lanes:
+                prev[k] = lanes[team][0]
+            lanes[team] = (k, lanes.get(team, (None, 0))[1] + days.get(k, unpointed))
+        span[i] = (start, start + max([t for _, t in lanes.values()] or [0]))
+    return days, prev, span
+
+
+def sub(parent, tag, text=None):
+    el = ET.SubElement(parent, tag)
+    if text is not None:
+        el.text = str(text)
+    return el
+
+
+def main(argv):
+    try:
+        stories = {s["key"]: s for s in (json.loads(ln) for ln in open(os.path.join(WORK, "stories.jsonl"), encoding="utf-8") if ln.strip())}
+        approved = json.load(open(os.path.join(WORK, "epics.json"), encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        sys.exit(f"project: {e} (fetch the stories, write epics.json and run check.py first)")
+    epics = approved.get("epics") or []
+    name = setting("PLAN_NAME", "Project plan")
+    scheduled = setting("SCHEDULE", "points").lower() != "none"
+    per_day, unpointed = float(setting("POINTS_PER_DAY", "1")), float(setting("UNPOINTED_DAYS", "3"))
+    start = datetime.strptime(setting("START", ""), "%Y-%m-%d").date() if setting("START", "") else next_monday()
+    days, prev, span = plan(epics, stories, per_day, unpointed)
+    teams = sorted({(stories.get(k) or {}).get("team") for e in epics for k in e.get("stories") or []} - {None, ""})
+    n_stories = sum(len(e.get("stories") or []) for e in epics)
+    end = add_workdays(start, max([f for _, f in span.values()] or [0])) if scheduled else None
+    summary = (f"{len(epics)} epics, {n_stories} stories, {len(teams)} teams as resources; starts {start}"
+               + (f", ends about {end} ({'%.0f' % max([f for _, f in span.values()] or [0])} working days)" if end else ", structure only"))
+    if "--dry-run" in argv:
+        print("would write " + os.path.join(WORK, f"{name}.xml") + ": " + summary)
+        for e in epics:
+            s, f = span[e["id"]]
+            print(f"- {e['id']} {e['name']}: {len(e.get('stories') or [])} stories"
+                  + (f", working days {s:.0f}-{f:.0f}" if scheduled else ""))
+        return
+
+    ET.register_namespace("", NS)
+    proj = ET.Element(f"{{{NS}}}Project")
+    q = lambda tag: f"{{{NS}}}{tag}"
+    for tag, val in (("SaveVersion", 14), ("Name", f"{name}.xml"), ("Title", name), ("Author", "weaver (hobkin)"),
+                     ("CreationDate", datetime.now().strftime("%Y-%m-%dT%H:%M:%S")), ("ScheduleFromStart", 1),
+                     ("StartDate", f"{start}T08:00:00"), ("CalendarUID", 1), ("DefaultStartTime", "08:00:00"),
+                     ("DefaultFinishTime", "17:00:00"), ("MinutesPerDay", 480), ("MinutesPerWeek", 2400), ("DaysPerMonth", 20)):
+        sub(proj, q(tag), val)
+    cal = sub(sub(proj, q("Calendars")), q("Calendar"))
+    for tag, val in (("UID", 1), ("Name", "Standard"), ("IsBaseCalendar", 1), ("BaseCalendarUID", -1)):
+        sub(cal, q(tag), val)
+    week = sub(cal, q("WeekDays"))
+    for day in range(1, 8):                             # 1 Sunday ... 7 Saturday: Monday to Friday, 8-12 and 13-17
+        wd = sub(week, q("WeekDay"))
+        sub(wd, q("DayType"), day)
+        sub(wd, q("DayWorking"), 1 if 2 <= day <= 6 else 0)
+        if 2 <= day <= 6:
+            times = sub(wd, q("WorkingTimes"))
+            for a, b in (("08:00:00", "12:00:00"), ("13:00:00", "17:00:00")):
+                t = sub(times, q("WorkingTime"))
+                sub(t, q("FromTime"), a)
+                sub(t, q("ToTime"), b)
+    tasks = sub(proj, q("Tasks"))
+    url = (os.environ.get("CHORE_JIRA_URL") or "").rstrip("/")
+
+    def task(uid, title, outline, level, *, summary=False, dur_days=None, notes=None, link=None, preds=()):
+        t = sub(tasks, q("Task"))
+        sub(t, q("UID"), uid)
+        sub(t, q("ID"), uid)
+        sub(t, q("Name"), title)
+        sub(t, q("OutlineNumber"), outline)
+        sub(t, q("OutlineLevel"), level)
+        sub(t, q("Start"), f"{start}T08:00:00")
+        if dur_days is not None:
+            hours = max(1, round(dur_days * 8))
+            sub(t, q("Duration"), f"PT{hours}H0M0S")
+            sub(t, q("DurationFormat"), 7)
+            sub(t, q("Estimated"), 0 if scheduled else 1)
+        sub(t, q("Summary"), 1 if summary else 0)
+        if link:
+            sub(t, q("Hyperlink"), link[0])
+            sub(t, q("HyperlinkAddress"), link[1])
+        if notes:
+            sub(t, q("Notes"), notes)
+        for p in preds:
+            pl = sub(t, q("PredecessorLink"))
+            sub(pl, q("PredecessorUID"), p)
+            sub(pl, q("Type"), 1)                       # finish to start
+        sub(t, q("Manual"), 0)
+
+    task(0, name, "0", 0, summary=True)
+    uid, epic_uid, story_uid, assignments = 1, {}, {}, []
+    for e in epics:                                     # uids first, so links can point forwards
+        epic_uid[e["id"]] = uid
+        uid += 1
+        for k in e.get("stories") or []:
+            story_uid[k] = uid
+            uid += 1
+    res_uid = {t: i for i, t in enumerate(teams, 1)}
+    for n, e in enumerate(epics, 1):
+        task(epic_uid[e["id"]], e["name"], str(n), 1, summary=True,
+             notes=f"{e['id']}: {e.get('goal', '')}",
+             preds=[epic_uid[d] for d in e.get("depends_on") or [] if d in epic_uid] if scheduled else ())
+        for m, k in enumerate(e.get("stories") or [], 1):
+            s = stories.get(k) or {"summary": "(not fetched)", "points": None, "team": ""}
+            task(story_uid[k], f"{k} {s['summary']}", f"{n}.{m}", 2, dur_days=days.get(k, unpointed) if scheduled else 1,
+                 notes=", ".join(x for x in [s.get("team") or "", f"{s['points']:g} points" if s.get("points") is not None else "no points"] if x),
+                 link=(k, f"{url}/browse/{k}") if url else None,
+                 preds=[story_uid[prev[k]]] if scheduled and k in prev else ())
+            if s.get("team") in res_uid:
+                assignments.append((story_uid[k], res_uid[s["team"]]))
+    res = sub(proj, q("Resources"))
+    for t, i in res_uid.items():
+        r = sub(res, q("Resource"))
+        sub(r, q("UID"), i)
+        sub(r, q("ID"), i)
+        sub(r, q("Name"), t)
+        sub(r, q("Type"), 1)                            # work
+    asg = sub(proj, q("Assignments"))
+    for i, (t, r) in enumerate(assignments, 1):
+        a = sub(asg, q("Assignment"))
+        sub(a, q("UID"), i)
+        sub(a, q("TaskUID"), t)
+        sub(a, q("ResourceUID"), r)
+        sub(a, q("Units"), 1)
+    ET.indent(proj) if hasattr(ET, "indent") else None
+    out = os.path.join(WORK, re.sub(r"[^\w .-]+", "-", name) + ".xml")
+    ET.ElementTree(proj).write(out + ".new", encoding="UTF-8", xml_declaration=True)
+    os.replace(out + ".new", out)
+    shutil.copyfile(os.path.join(WORK, "epics.json"), os.path.join(WORK, "approved-epics.json"))
+    print(f"wrote {out}: {summary}")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

@@ -69,6 +69,10 @@ for name in names:
             check(f"[{name}] spell {f} is executable", os.access(p, os.X_OK))
             r = subprocess.run(["bash", "-n", p], capture_output=True, text=True)
             check(f"[{name}] spell {f} parses", r.returncode == 0, r.stderr.strip())
+        elif f.endswith(".py"):
+            check(f"[{name}] spell {f} is executable", os.access(p, os.X_OK))
+            r = subprocess.run([sys.executable, "-m", "py_compile", p], capture_output=True, text=True)
+            check(f"[{name}] spell {f} compiles", r.returncode == 0, r.stderr.strip())
     wake = (spec.get("config") or {}).get("wake") or {}
     if wake.get("command"):
         rel = wake["command"]
@@ -98,6 +102,121 @@ with tempfile.TemporaryDirectory() as tmp:
     check("[cli] install refuses an unknown chore", r.returncode != 0 and "no chore nope" in r.stderr, r.stderr)
     r = run("path")
     check("[cli] path prints the bundled chores dir", r.stdout.strip() == CHORES, r.stdout)
+
+# --- weaver, from Jira CSV exports ---------------------------------------------------------------------------------
+import csv  # noqa: E402
+import xml.etree.ElementTree as ET  # noqa: E402
+
+TEAMS = ["Falcon", "Heron", "Wren"]
+HEADER = ["Summary", "Issue key", "Issue id", "Issue Type", "Status", "Labels", "Labels", "Component/s", "Component/s",
+          "Description", "Custom field (Team)", "Custom field (Story Points)", "Outward issue link (Blocks)",
+          "Outward issue link (Blocks)", "Inward issue link (Blocks)"]
+
+
+def export_row(i):
+    desc = ("A long one, with commas, and\nlines of its own.\n" + "word " * 900) if i == 1 else f"story {i}, plainly"
+    return [f"story {i}", f"ABC-{i}", str(10000 + i), "Story", "To Do", "api" if i % 2 else "", "", "billing", "",
+            desc, TEAMS[i % 3], "" if i % 7 == 0 else str(i % 5 + 1), f"ABC-{i + 1}" if i % 10 == 0 else "", "",
+            f"ABC-{i - 1}" if i % 10 == 1 and i > 1 else ""]
+
+
+spells = os.path.join(CHORES, "weaver", "spells")
+with tempfile.TemporaryDirectory() as tmp:
+    files = []
+    for name, rng in (("part1.csv", range(1, 151)), ("part2.csv", range(140, 231))):    # two batches, overlapping
+        path = os.path.join(tmp, name)
+        with open(path, "w", encoding="utf-8-sig", newline="") as f:                     # (with a BOM, as Jira writes)
+            w = csv.writer(f)
+            w.writerow(HEADER)
+            w.writerows(export_row(i) for i in rng)
+        files.append(path)
+    excel = os.path.join(tmp, "excel.csv")                                              # saved again by Excel
+    with open(excel, "w", encoding="cp1252", newline="") as f:
+        w = csv.writer(f, delimiter=";")
+        w.writerow(HEADER)
+        w.writerows([r[:9] + ["Café, résumé"] + r[10:] for r in (export_row(i) for i in range(1, 6))])
+    wenv = {**os.environ, "HOBKIN_WORK": tmp, "CHORE_TEAM_FIELD": "Team", "CHORE_POINTS_FIELD": "Story Points",
+            "CHORE_START": "2027-01-04", "CHORE_PLAN_NAME": "Plan", "CHORE_JIRA_URL": "https://jira.example.com"}
+    sp = lambda name, *a, env=wenv: subprocess.run([sys.executable, os.path.join(spells, name), *a], env=env,
+                                                   capture_output=True, text=True, timeout=60)
+    r = sp("stories.py", *files)
+    rows = [json.loads(ln) for ln in open(os.path.join(tmp, "weaver", "stories.jsonl"))] if r.returncode == 0 else []
+    check("[weaver] stories.py reads every export given, once per story, and gives a census",
+          len(rows) == 230 and "230 stories" in r.stdout and "3 teams" in r.stdout, r.stdout[-300:] + r.stderr[-300:])
+    one = next((x for x in rows if x["key"] == "ABC-1"), {})
+    ten = next((x for x in rows if x["key"] == "ABC-10"), {})
+    eleven = next((x for x in rows if x["key"] == "ABC-11"), {})
+    check("[weaver] each story: team and points from custom fields, repeated columns as lists, blocks links, "
+          "a long many-line description trimmed",
+          one.get("team") == "Heron" and one.get("points") == 2.0 and one.get("labels") == ["api"]
+          and one.get("components") == ["billing"] and len(one.get("description", "")) <= 1501
+          and "lines of its own" in one.get("description", "") and "\n" not in one.get("description", "")
+          and ten.get("blocks") == ["ABC-11"] and eleven.get("blocked_by") == ["ABC-10"]
+          and next(x for x in rows if x["key"] == "ABC-7")["points"] is None, one)
+    r = sp("stories.py", "--brief")
+    check("[weaver] --brief: every story on a line or two, for reading them all at once",
+          r.stdout.count("ABC-") >= 230 and "[Heron, 2pt, To Do] story 1" in r.stdout, r.stdout[:300])
+    r = sp("stories.py", excel, env={**wenv, "HOBKIN_WORK": os.path.join(tmp, "x")})
+    xs = [json.loads(ln) for ln in open(os.path.join(tmp, "x", "weaver", "stories.jsonl"))] if r.returncode == 0 else []
+    check("[weaver] an export saved again by Excel (semicolons, Windows encoding) reads too",
+          len(xs) == 5 and xs[0]["description"] == "Café, résumé" and xs[0]["team"] == "Heron", r.stderr + str(xs[:1]))
+    r = sp("stories.py", files[0], env={**wenv, "CHORE_TEAM_FIELD": "Squad", "HOBKIN_WORK": os.path.join(tmp, "y")})
+    check("[weaver] a team column it can't find is named, with what's close", "no 'Squad' column" in r.stderr
+          and "team_field" in r.stderr, r.stderr)
+    notjira = os.path.join(tmp, "other.csv")
+    open(notjira, "w").write("a,b\n1,2\n")
+    r = sp("stories.py", notjira)
+    check("[weaver] a CSV that isn't a Jira export says so", r.returncode != 0 and "Jira CSV export" in r.stderr, r.stderr)
+    keys = [x["key"] for x in rows]
+    epics = {"epics": [{"id": "E1", "name": "Customers can self-serve refunds", "goal": "refunds without a phone call",
+                        "stories": keys[:100]},
+                       {"id": "E2", "name": "Partners see live stock", "goal": "no more spreadsheets", "stories": keys[100:228],
+                        "depends_on": ["E1"]}],
+              "orphans": [{"key": keys[228], "why": "a one-off chore"}, {"key": keys[229], "why": "unclear"}]}
+    json.dump(epics, open(os.path.join(tmp, "weaver", "epics.json"), "w"))
+    r = sp("check.py")
+    draft = open(os.path.join(tmp, "weaver", "DRAFT.md")).read() if os.path.exists(os.path.join(tmp, "weaver", "DRAFT.md")) else ""
+    check("[weaver] check: every story accounted for, and the draft written (epics, goals, sizes, teams, orphans)",
+          r.returncode == 0 and "all accounted for" in r.stdout and "| E1 Customers can self-serve refunds |" in draft
+          and "## Orphans" in draft and "Heron" in draft, r.stdout)
+    bad = {"epics": [{"id": "E1", "name": "x", "goal": "y", "stories": keys[:150], "depends_on": ["E2"]},
+                     {"id": "E2", "name": "x", "goal": "y", "stories": keys[140:200] + ["ZZZ-1"], "depends_on": ["E1"]}]}
+    json.dump(bad, open(os.path.join(tmp, "weaver", "epics.json"), "w"))
+    r = sp("check.py")
+    check("[weaver] check finds a story in two epics, missing ones, unknown ones and a dependency loop",
+          r.returncode == 1 and "in more than one place" in r.stdout and "30 stories are in no epic" in r.stdout
+          and "ZZZ-1 isn't one of the stories" in r.stdout and "dependency loop" in r.stdout, r.stdout)
+    json.dump(epics, open(os.path.join(tmp, "weaver", "epics.json"), "w"))
+    r = sp("project.py", "--dry-run")
+    check("[weaver] project --dry-run says what it'd write and where the plan ends, writing nothing",
+          "2 epics, 228 stories, 3 teams" in r.stdout and "ends about" in r.stdout
+          and not os.path.exists(os.path.join(tmp, "weaver", "Plan.xml")), r.stdout + r.stderr)
+    r = sp("project.py")
+    xml_path = os.path.join(tmp, "weaver", "Plan.xml")
+    ns = {"p": "http://schemas.microsoft.com/project"}
+    try:
+        root = ET.parse(xml_path).getroot()
+    except (OSError, ET.ParseError) as e:
+        root = None
+        check("[weaver] the plan is well-formed XML", False, str(e) + r.stderr)
+    if root is not None:
+        tasks = root.findall("p:Tasks/p:Task", ns)
+        names = [t.findtext("p:Name", namespaces=ns) for t in tasks]
+        e2 = next(t for t in tasks if t.findtext("p:Name", namespaces=ns) == "Partners see live stock")
+        story = next(t for t in tasks if (t.findtext("p:Name", namespaces=ns) or "").startswith("ABC-1 "))
+        check("[weaver] the plan is Project's XML: the project, epics as summary tasks, stories under them",
+              root.tag == "{http://schemas.microsoft.com/project}Project" and len(tasks) == 1 + 2 + 228
+              and e2.findtext("p:Summary", namespaces=ns) == "1" and e2.findtext("p:OutlineLevel", namespaces=ns) == "1"
+              and story.findtext("p:OutlineLevel", namespaces=ns) == "2" and story.findtext("p:Duration", namespaces=ns) == "PT16H0M0S"
+              and story.findtext("p:HyperlinkAddress", namespaces=ns).endswith("/browse/ABC-1"), names[:4])
+        check("[weaver] teams are resources, assigned to their stories; epics and team lanes linked finish-to-start",
+              len(root.findall("p:Resources/p:Resource", ns)) == 3 and len(root.findall("p:Assignments/p:Assignment", ns)) == 228
+              and e2.find("p:PredecessorLink/p:PredecessorUID", ns) is not None
+              and sum(1 for t in tasks if t.find("p:PredecessorLink", ns) is not None) > 200, len(tasks))
+        check("[weaver] the approved epics are kept, so the next run keeps their ids",
+              json.load(open(os.path.join(tmp, "weaver", "approved-epics.json"))) == epics)
+    r = sp("project.py", "--dry-run", env={**wenv, "CHORE_SCHEDULE": "none"})
+    check("[weaver] schedule = none: the structure only", "structure only" in r.stdout, r.stdout)
 
 print("FAILED" if failed else "ALL PASSED")
 sys.exit(1 if failed else 0)

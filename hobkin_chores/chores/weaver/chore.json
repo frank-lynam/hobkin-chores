@@ -1,0 +1,43 @@
+{
+  "name": "weaver",
+  "description": "Weaves hundreds of Jira stories (from a CSV export) into a few good epics, each bundling the stories that accomplish one goal together, and writes the plan your people approve as a Microsoft Project file.",
+  "settings": {
+    "jira_url": {
+      "default": "",
+      "about": "optional: the Jira the stories come from (e.g. https://jira.example.com), so each story in the plan links back to it"
+    },
+    "team_field": {
+      "default": "Team",
+      "about": "the name of the field that says which team a story belongs to"
+    },
+    "points_field": {
+      "default": "Story Points",
+      "about": "the name of the story points field"
+    },
+    "plan_name": {
+      "default": "Project plan",
+      "about": "the plan's name (and its file's)"
+    },
+    "schedule": {
+      "default": "points",
+      "about": "points: durations from story points, linked by dependencies; none: the structure only"
+    },
+    "start": {
+      "default": "",
+      "about": "the plan's start date (YYYY-MM-DD; default: next Monday)"
+    },
+    "points_per_day": {
+      "default": "1",
+      "about": "how many story points a team gets through in a day (schedule = points)"
+    },
+    "unpointed_days": {
+      "default": "3",
+      "about": "how long a story without points is taken to be, in days"
+    }
+  },
+  "config": {
+    "idle_prompt": null,
+    "safe_mode": true,
+    "output_limit": 600000
+  }
+}
