@@ -3,10 +3,14 @@
 Microsoft Project plan, in Project's own XML (MSPDI: File, Open in Project, pick the .xml), at
 $HOBKIN_WORK/weaver/<plan_name>.xml. Epics are summary tasks with their stories under them, teams are resources.
 
-With $CHORE_SCHEDULE = points: a story takes its points / $CHORE_POINTS_PER_DAY days ($CHORE_UNPOINTED_DAYS without
-points), a team's stories in an epic come one after another, and an epic starts when the epics it depends on are
-done, from $CHORE_START (default: next Monday). With none: the structure only (every story a day, estimated, no
-links). Also keeps the epics as approved-epics.json, so the next run keeps their ids.
+$CHORE_SCHEDULE says where the dates come from:
+- jira (the default): the stories' own dates from the export. A story with a start and a due date spans them; one
+  with a start only starts no earlier than it; one with a due date only must finish by it (Project flags it if it
+  can't). The rest are scheduled as with points. The plan starts at $CHORE_START, else the earliest start date.
+- points: dates ignored; a story takes its points / $CHORE_POINTS_PER_DAY days ($CHORE_UNPOINTED_DAYS without points),
+  a team's stories in an epic come one after another, and an epic starts when the epics it depends on are done.
+- none: the structure only (every story a day, estimated, no links).
+Also keeps the epics as approved-epics.json, so the next run keeps their ids.
 
   --dry-run  what it would write (epics, stories, teams, where the plan ends); nothing written"""
 import json
@@ -42,10 +46,36 @@ def add_workdays(d, n):
     return d
 
 
-def plan(epics, stories, per_day, unpointed):
-    """(days per story, the predecessor of each story within its epic and team, and each epic's (start, finish) in
-    working days from the plan's start): the schedule Project will work out from this file."""
-    days = {k: (s["points"] / per_day if s["points"] else unpointed) for k, s in stories.items()}
+def workdays(a, b):
+    """Working days (Monday to Friday) from date a to date b, counting both: at least one."""
+    n, d = 0, a
+    while d <= b:
+        n += d.weekday() < 5
+        d += timedelta(days=1)
+    return max(1, n)
+
+
+def offset(start, d):
+    """Working days from the plan's start to date d (0 on the start, negative before it)."""
+    return workdays(start, d) - 1 if d >= start else -(workdays(d, start) - 1)
+
+
+def when(s):
+    """A story's own (start, due) dates, as dates (None where it has none)."""
+    pick = lambda k: datetime.strptime(s[k], "%Y-%m-%d").date() if s.get(k) else None
+    return pick("start"), pick("due")
+
+
+def plan(epics, stories, per_day, unpointed, start, dated):
+    """(days per story, the predecessor of each undated story within its epic and team, and each epic's (start,
+    finish) in working days from the plan's start): the schedule Project will work out from this file. With `dated`,
+    a story's own dates win: start and due fix it; a start alone fixes when it begins."""
+    days, fixed = {}, {}
+    for k, s in stories.items():
+        a, d = when(s) if dated else (None, None)
+        days[k] = workdays(a, d) if a and d and d >= a else (s["points"] / per_day if s["points"] else unpointed)
+        if a:
+            fixed[k] = offset(start, a)
     prev, span = {}, {}
     order, done = [], set()
     by_id = {e["id"]: e for e in epics}
@@ -62,14 +92,19 @@ def plan(epics, stories, per_day, unpointed):
         visit(e["id"])
     for i in order:
         e = by_id[i]
-        start = max([span[d][1] for d in e.get("depends_on") or [] if d in span] or [0])
-        lanes = {}
+        begin = max([span[d][1] for d in e.get("depends_on") or [] if d in span] or [0])
+        lanes, ends = {}, []
         for k in e.get("stories") or []:
+            if k in fixed:                              # its own dates: no lane, no waiting on the epic before
+                ends.append(fixed[k] + days.get(k, unpointed))
+                continue
             team = (stories.get(k) or {}).get("team") or ""
             if team in lanes:
                 prev[k] = lanes[team][0]
             lanes[team] = (k, lanes.get(team, (None, 0))[1] + days.get(k, unpointed))
-        span[i] = (start, start + max([t for _, t in lanes.values()] or [0]))
+        ends += [begin + t for _, t in lanes.values()]
+        starts = [fixed[k] for k in e.get("stories") or [] if k in fixed] + ([begin] if lanes else [])
+        span[i] = (min(starts or [begin]), max(ends or [begin]))
     return days, prev, span
 
 
@@ -88,15 +123,23 @@ def main(argv):
         sys.exit(f"project: {e} (fetch the stories, write epics.json and run check.py first)")
     epics = approved.get("epics") or []
     name = setting("PLAN_NAME", "Project plan")
-    scheduled = setting("SCHEDULE", "points").lower() != "none"
+    mode = setting("SCHEDULE", "jira").lower()
+    scheduled, dated = mode != "none", mode == "jira"
     per_day, unpointed = float(setting("POINTS_PER_DAY", "1")), float(setting("UNPOINTED_DAYS", "3"))
-    start = datetime.strptime(setting("START", ""), "%Y-%m-%d").date() if setting("START", "") else next_monday()
-    days, prev, span = plan(epics, stories, per_day, unpointed)
+    own = sorted(d for s in stories.values() for d in [when(s)[0]] if d) if dated else []
+    start = (datetime.strptime(setting("START", ""), "%Y-%m-%d").date() if setting("START", "")
+             else own[0] if own else next_monday())
+    if start.weekday() >= 5:                            # a plan starts on a working day
+        start = add_workdays(start, 1)
+    days, prev, span = plan(epics, stories, per_day, unpointed, start, dated)
     teams = sorted({(stories.get(k) or {}).get("team") for e in epics for k in e.get("stories") or []} - {None, ""})
     n_stories = sum(len(e.get("stories") or []) for e in epics)
-    end = add_workdays(start, max([f for _, f in span.values()] or [0])) if scheduled else None
+    last = max([f for _, f in span.values()] or [0])
+    dues = [when(stories[k])[1] for e in epics for k in e.get("stories") or [] if k in stories and when(stories[k])[1]] if dated else []
+    end = max([add_workdays(start, last)] + dues) if scheduled else None
     summary = (f"{len(epics)} epics, {n_stories} stories, {len(teams)} teams as resources; starts {start}"
-               + (f", ends about {end} ({'%.0f' % max([f for _, f in span.values()] or [0])} working days)" if end else ", structure only"))
+               + (f", ends about {end} ({workdays(start, end)} working days)" if end else ", structure only")
+               + (f"; {sum(1 for k in stories if any(when(stories[k])))} stories with their own dates" if dated else ""))
     if "--dry-run" in argv:
         print("would write " + os.path.join(WORK, f"{name}.xml") + ": " + summary)
         for e in epics:
@@ -130,20 +173,26 @@ def main(argv):
     tasks = sub(proj, q("Tasks"))
     url = (os.environ.get("CHORE_JIRA_URL") or "").rstrip("/")
 
-    def task(uid, title, outline, level, *, summary=False, dur_days=None, notes=None, link=None, preds=()):
+    def task(uid, title, outline, level, *, summary=False, dur_days=None, notes=None, link=None, preds=(),
+             begins=None, due=None):
         t = sub(tasks, q("Task"))
         sub(t, q("UID"), uid)
         sub(t, q("ID"), uid)
         sub(t, q("Name"), title)
         sub(t, q("OutlineNumber"), outline)
         sub(t, q("OutlineLevel"), level)
-        sub(t, q("Start"), f"{start}T08:00:00")
+        sub(t, q("Start"), f"{begins or start}T08:00:00")
         if dur_days is not None:
             hours = max(1, round(dur_days * 8))
             sub(t, q("Duration"), f"PT{hours}H0M0S")
             sub(t, q("DurationFormat"), 7)
             sub(t, q("Estimated"), 0 if scheduled else 1)
         sub(t, q("Summary"), 1 if summary else 0)
+        if begins or due:                               # Jira's own dates: start no earlier than, finish no later than
+            sub(t, q("ConstraintType"), 4 if begins else 7)
+            sub(t, q("ConstraintDate"), f"{begins}T08:00:00" if begins else f"{due}T17:00:00")
+        if begins and due:
+            sub(t, q("Deadline"), f"{due}T17:00:00")
         if link:
             sub(t, q("Hyperlink"), link[0])
             sub(t, q("HyperlinkAddress"), link[1])
@@ -170,7 +219,9 @@ def main(argv):
              preds=[epic_uid[d] for d in e.get("depends_on") or [] if d in epic_uid] if scheduled else ())
         for m, k in enumerate(e.get("stories") or [], 1):
             s = stories.get(k) or {"summary": "(not fetched)", "points": None, "team": ""}
+            a, d = when(s) if dated else (None, None)
             task(story_uid[k], f"{k} {s['summary']}", f"{n}.{m}", 2, dur_days=days.get(k, unpointed) if scheduled else 1,
+                 begins=a, due=d,
                  notes=", ".join(x for x in [s.get("team") or "", f"{s['points']:g} points" if s.get("points") is not None else "no points"] if x),
                  link=(k, f"{url}/browse/{k}") if url else None,
                  preds=[story_uid[prev[k]]] if scheduled and k in prev else ())

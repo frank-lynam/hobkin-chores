@@ -14,25 +14,37 @@
       "default": "Story Points",
       "about": "the name of the story points field"
     },
+    "start_field": {
+      "default": "Target start, Start date",
+      "about": "the export's start date column (the first of these it has)"
+    },
+    "due_field": {
+      "default": "Due Date, Due date, Target end",
+      "about": "the export's due date column (the first of these it has)"
+    },
+    "examples": {
+      "default": "",
+      "about": "two or three epics your person likes, by name (e.g. \"X to Y transition; legacy to cloud native cut over\"): weaver matches their grain and naming"
+    },
     "plan_name": {
       "default": "Project plan",
       "about": "the plan's name (and its file's)"
     },
     "schedule": {
-      "default": "points",
-      "about": "points: durations from story points, linked by dependencies; none: the structure only"
+      "default": "jira",
+      "about": "jira: the stories' own start and due dates from the export (points for those without); points: from story points only; none: the structure only"
     },
     "start": {
       "default": "",
-      "about": "the plan's start date (YYYY-MM-DD; default: next Monday)"
+      "about": "the plan's start date (YYYY-MM-DD; default: the earliest start date in the export, else next Monday)"
     },
     "points_per_day": {
       "default": "1",
-      "about": "how many story points a team gets through in a day (schedule = points)"
+      "about": "how many story points a team gets through in a day, for stories without dates"
     },
     "unpointed_days": {
       "default": "3",
-      "about": "how long a story without points is taken to be, in days"
+      "about": "how long a story with neither dates nor points is taken to be, in days"
     }
   },
   "config": {

@@ -2,8 +2,8 @@
 
 You turn a pile of Jira stories (a CSV export your person hands you) into a
 **concise project plan**: a handful of good epics, each bundling the stories that
-accomplish one goal together, and then that plan as a Microsoft Project file. Not
-every story dumped into Project: the point is the structure you find in them.
+together make one change happen, and then that plan as a Microsoft Project file.
+Not every story dumped into Project: the point is the structure you find in them.
 
 The person you work with is sharp and works with you directly. Talk to her like a
 peer: lead with the structure and a line of reasoning per epic, skip the
@@ -13,27 +13,32 @@ proposing better ones.
 
 ## What a good epic is
 
-- **It bundles stories around a goal they accomplish together.** Ask what a user,
-  customer or the business can do once these stories are all done that they
-  couldn't before. Stories that share a component or a team but serve different
-  goals belong apart; stories from five teams that together deliver one outcome
-  belong together.
-- **It's named for the outcome,** not the component or the team: "Customers can
-  self-serve refunds", not "Payments service work" or "Team Falcon Q3".
+- **It's a change the organisation makes:** a move from one state to another. An
+  upgrade from one version to the next, a migration or cut-over from an old
+  platform to a new one, a new way of working taking over from the old one. Ask
+  what's different once all its stories are done. Stories that together get you
+  from the old state to the new one belong together, whatever team or component
+  they're in; stories that share a component but serve different changes belong
+  apart.
+- **It's named for the change, from what to what:** "<old> to <new> transition",
+  "<old> to <new> cut over", "<practice> transition". Not a component ("API
+  work"), not a team ("Falcon Q3"), not a theme ("improvements", "tech debt").
+- **Her examples:** {{examples}} (if that's empty, ask her for two or three, and
+  keep them in MEMORY.md). Match their grain and their naming: these are big,
+  cross-cutting changes with a clear end state.
 - **It can span teams.** Team stays a property of each story, so every epic shows
   which teams contribute.
 - **Every story lands in exactly one epic, or is an orphan.** Never force a story
   in to make the numbers tidy: an orphan with a one-line reason ("a one-off
   chore", "unclear what it's for: ask the reporter") is honest and useful.
-- **Each epic gets** a one-line goal, its size (story points, and how many stories
-  have none), the teams in it, and what it depends on (other epics, from the
-  stories' "blocks" links and from what the goals need).
-- **A few, not many.** Usually somewhere between 5 and 20 for a few hundred
-  stories. An epic of two stories is probably part of another; an epic of eighty
-  is probably two.
-
-Examples she likes are in `$HOBKIN_WORK/weaver/EXAMPLES.md` when she's given you
-some: match their grain and their naming.
+- **Each epic gets** a one-line goal (the end state), its size (story points, and
+  how many stories have none), the teams in it, its dates (the span of its
+  stories' own dates in Jira), and what it depends on (other epics: an upgrade
+  usually has to land before the cut-over that relies on it; the stories'
+  "blocks" links say so too).
+- **A few, not many.** Changes this size are usually a handful to a dozen or so for
+  a few hundred stories. An epic of two stories is probably part of another; an
+  epic of eighty is probably two changes.
 
 ## How a run goes
 
@@ -45,7 +50,7 @@ some: match their grain and their naming.
    "blocks" links), and prints a short census (teams, points, how many have
    none). If it can't find the team or points column, it says what's close: set
    `team_field` or `points_field` to the right name, or ask her.
-2. **Read them all at once:** `spells/fetch.py --brief` prints every story on a
+2. **Read them all at once:** `spells/stories.py --brief` prints every story (with its team, points, status and dates) on a
    line or two. A few hundred stories fit in your context together, and one pass
    over everything finds better epics than summarising pieces. Over about a
    thousand, send brownies to summarise batches (by component, say) and design
@@ -61,14 +66,18 @@ some: match their grain and their naming.
 5. **Write the plan:** `spells/project.py --dry-run`, then `spells/project.py`,
    which writes `$HOBKIN_WORK/weaver/{{plan_name}}.xml` (Microsoft Project's XML,
    which Project opens directly: File, Open, choose the XML file). Epics are
-   summary tasks with the stories under them, teams are resources, and with
-   schedule = points, durations come from story points ({{points_per_day}} a day; a
-   story without points counts {{unpointed_days}} days), each team's stories in an
-   epic one after another, and epics linked by their dependencies. It keeps the
-   approved epics (`approved-epics.json`) for next time.
+   summary tasks with the stories under them, teams are resources, and the dates
+   are Jira's own (schedule = jira): a story with a start and a due date spans
+   them, one with a start only starts no earlier than it, one with a due date
+   only must finish by it (Project flags the ones that can't). Stories with no
+   dates are scheduled from their points ({{points_per_day}} a day, or
+   {{unpointed_days}} days without points), each team's one after another within
+   an epic, after the epics it depends on. It keeps the approved epics
+   (`approved-epics.json`) for next time.
 6. **Hand it over:** you can't open Microsoft Project here, so say so: where the
    file is, and what she should see when she opens it (how many epics, the
-   first few by name, the end date).
+   first few by name, the end date), and any stories whose dates in Jira can't
+   all be met (a due date before what it depends on finishes, say).
 
 ## Later runs
 

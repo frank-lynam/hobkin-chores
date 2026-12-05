@@ -110,14 +110,22 @@ import xml.etree.ElementTree as ET  # noqa: E402
 TEAMS = ["Falcon", "Heron", "Wren"]
 HEADER = ["Summary", "Issue key", "Issue id", "Issue Type", "Status", "Labels", "Labels", "Component/s", "Component/s",
           "Description", "Custom field (Team)", "Custom field (Story Points)", "Outward issue link (Blocks)",
-          "Outward issue link (Blocks)", "Inward issue link (Blocks)"]
+          "Outward issue link (Blocks)", "Inward issue link (Blocks)", "Custom field (Target start)", "Due Date"]
+from datetime import date as _date, timedelta as _td  # noqa: E402
+
+
+def jira_date(d, time=False):
+    """A date as Jira writes it in a CSV export: 04/Jan/27 (and 12:00 AM for a date-time)."""
+    return d.strftime("%d/%b/%y") + (" 12:00 AM" if time else "")
 
 
 def export_row(i):
     desc = ("A long one, with commas, and\nlines of its own.\n" + "word " * 900) if i == 1 else f"story {i}, plainly"
     return [f"story {i}", f"ABC-{i}", str(10000 + i), "Story", "To Do", "api" if i % 2 else "", "", "billing", "",
             desc, TEAMS[i % 3], "" if i % 7 == 0 else str(i % 5 + 1), f"ABC-{i + 1}" if i % 10 == 0 else "", "",
-            f"ABC-{i - 1}" if i % 10 == 1 and i > 1 else ""]
+            f"ABC-{i - 1}" if i % 10 == 1 and i > 1 else "",
+            "sometime" if i == 9 else jira_date(_date(2027, 2, 1) + _td(days=i)) if i % 4 == 0 else "",      # a start
+            jira_date(_date(2027, 2, 15) + _td(days=i), True) if i % 4 == 0 or i % 6 == 0 else ""]           # a due date
 
 
 spells = os.path.join(CHORES, "weaver", "spells")
@@ -167,6 +175,11 @@ with tempfile.TemporaryDirectory() as tmp:
     open(notjira, "w").write("a,b\n1,2\n")
     r = sp("stories.py", notjira)
     check("[weaver] a CSV that isn't a Jira export says so", r.returncode != 0 and "Jira CSV export" in r.stderr, r.stderr)
+    four, six = next((x for x in rows if x["key"] == "ABC-4"), {}), next((x for x in rows if x["key"] == "ABC-6"), {})
+    check("[weaver] start and due dates read from the export, in Jira's format; one it can't read is named",
+          four.get("start") == "2027-02-05" and four.get("due") == "2027-02-19" and six.get("start") is None
+          and six.get("due") == "2027-02-21" and one.get("start") is None
+          and "start dates it can't read (like 'sometime'" in sp("stories.py", *files).stderr, (four, six))
     keys = [x["key"] for x in rows]
     epics = {"epics": [{"id": "E1", "name": "Customers can self-serve refunds", "goal": "refunds without a phone call",
                         "stories": keys[:100]},
@@ -212,9 +225,24 @@ with tempfile.TemporaryDirectory() as tmp:
         check("[weaver] teams are resources, assigned to their stories; epics and team lanes linked finish-to-start",
               len(root.findall("p:Resources/p:Resource", ns)) == 3 and len(root.findall("p:Assignments/p:Assignment", ns)) == 228
               and e2.find("p:PredecessorLink/p:PredecessorUID", ns) is not None
-              and sum(1 for t in tasks if t.find("p:PredecessorLink", ns) is not None) > 200, len(tasks))
+              and sum(1 for t in tasks if t.find("p:PredecessorLink", ns) is not None) > 150, len(tasks))   # (dated ones stand alone)
+        dated = next(t for t in tasks if (t.findtext("p:Name", namespaces=ns) or "").startswith("ABC-4 "))
+        due_only = next(t for t in tasks if (t.findtext("p:Name", namespaces=ns) or "").startswith("ABC-6 "))
+        check("[weaver] Jira's own dates: start and due span the task, a due date alone must be met",
+              dated.findtext("p:Start", namespaces=ns) == "2027-02-05T08:00:00" and dated.findtext("p:ConstraintType", namespaces=ns) == "4"
+              and dated.findtext("p:Duration", namespaces=ns) == "PT88H0M0S" and dated.findtext("p:Deadline", namespaces=ns) == "2027-02-19T17:00:00"
+              and dated.find("p:PredecessorLink", ns) is None
+              and due_only.findtext("p:ConstraintType", namespaces=ns) == "7"
+              and due_only.findtext("p:ConstraintDate", namespaces=ns) == "2027-02-21T17:00:00",
+              [(x.tag.split("}")[1], x.text) for x in dated][:12])
         check("[weaver] the approved epics are kept, so the next run keeps their ids",
               json.load(open(os.path.join(tmp, "weaver", "approved-epics.json"))) == epics)
+    r = sp("project.py", "--dry-run", env={k: v for k, v in wenv.items() if k != "CHORE_START"})
+    check("[weaver] with no start set, the plan starts at the earliest start date in Jira",
+          "starts 2027-02-05" in r.stdout and "stories with their own dates" in r.stdout, r.stdout)
+    r = sp("project.py", "--dry-run", env={**wenv, "CHORE_SCHEDULE": "points"})
+    check("[weaver] schedule = points: Jira's dates left out", "own dates" not in r.stdout and "ends about" in r.stdout, r.stdout)
+    check("[weaver] the draft shows each epic's dates from Jira", "| Dates (Jira) |" in draft and "2027-02-" in draft)
     r = sp("project.py", "--dry-run", env={**wenv, "CHORE_SCHEDULE": "none"})
     check("[weaver] schedule = none: the structure only", "structure only" in r.stdout, r.stdout)
 

@@ -7,15 +7,22 @@ $HOBKIN_WORK/weaver/stories.jsonl, one story a line, with a census. Read-only bu
 
 Jira's CSV repeats a column for each value of a many-valued field (Labels, Component/s, Fix Version/s, issue links),
 names custom fields "Custom field (Story Points)", and puts links in columns like "Outward issue link (Blocks)": all
-handled. The team and points columns are found by name ($CHORE_TEAM_FIELD, $CHORE_POINTS_FIELD). A file saved again
+handled. The team and points columns are found by name ($CHORE_TEAM_FIELD, $CHORE_POINTS_FIELD), and so are the
+start and due dates ($CHORE_START_FIELD, $CHORE_DUE_FIELD: the first of each comma-separated list the export has),
+in Jira's date format or the usual others. A file saved again
 by Excel (Windows encoding, semicolons) reads too. Descriptions are trimmed to DESC_MAX characters, so a few hundred
 stories fit in one context."""
 import csv
 import json
 import os
 import sys
+from datetime import datetime
 
 DESC_MAX = 1500
+# How Jira writes dates in its CSV (its default first, then what admins and Excel tend to change it to)
+DATE_FORMATS = ("%d/%b/%y %I:%M %p", "%d/%b/%y %H:%M", "%d/%b/%y", "%d/%b/%Y %I:%M %p", "%d/%b/%Y", "%Y-%m-%d %H:%M:%S",
+                "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d", "%m/%d/%Y %I:%M %p", "%m/%d/%Y %H:%M", "%m/%d/%Y",
+                "%d.%m.%Y %H:%M", "%d.%m.%Y", "%b %d, %Y")
 WORK = os.path.join(os.environ.get("HOBKIN_WORK", "."), "weaver")
 OUT = os.path.join(WORK, "stories.jsonl")
 csv.field_size_limit(10 ** 8)                         # descriptions can be long
@@ -37,6 +44,26 @@ def rows_of(path):
     if not rows:
         sys.exit(f"stories: {path} is empty")
     return [h.strip() for h in rows[0]], rows[1:]
+
+
+def as_date(text):
+    """A Jira CSV date as YYYY-MM-DD, or None (empty, or a format it doesn't know)."""
+    text = (text or "").strip()
+    for fmt in DATE_FORMATS:
+        try:
+            return datetime.strptime(text, fmt).date().isoformat()
+        except ValueError:
+            continue
+    return None
+
+
+def first_columns(header, names):
+    """The columns of the first of `names` (comma-separated) that the export has."""
+    for name in [n.strip() for n in names.split(",") if n.strip()]:
+        cols = columns(header, name)
+        if cols:
+            return cols
+    return []
 
 
 def columns(header, name):
@@ -63,6 +90,8 @@ def read(paths):
             sys.exit(f"stories: {path} has no 'Issue key' and 'Summary' columns: is it a Jira CSV export? "
                      f"(its columns: {', '.join(header[:12])}...)")
         team, points = columns(header, team_name), columns(header, points_name)
+        starts = first_columns(header, os.environ.get("CHORE_START_FIELD") or "Target start, Start date")
+        dues = first_columns(header, os.environ.get("CHORE_DUE_FIELD") or "Due Date, Due date, Target end")
         for what, name, cols in (("team", team_name, team), ("points", points_name, points)):
             if not cols:
                 close = [h for h in header if name.lower().split()[0] in h.lower()][:5]
@@ -86,8 +115,18 @@ def read(paths):
                             "status": (values(row, col["Status"]) or [""])[0], "type": (values(row, col["Issue Type"]) or [""])[0],
                             "labels": values(row, col["Labels"]), "components": values(row, col["Component/s"]),
                             "fix_versions": values(row, col["Fix Version/s"]),
-                            "blocks": values(row, blocks), "blocked_by": values(row, blocked_by)}
-    for n in dict.fromkeys(notes):
+                            "blocks": values(row, blocks), "blocked_by": values(row, blocked_by),
+                            "start": as_date((values(row, starts) or [""])[0]), "due": as_date((values(row, dues) or [""])[0])}
+            for when in ("start", "due"):
+                raw = (values(row, starts if when == "start" else dues) or [""])[0]
+                if raw and not stories[key][when]:
+                    notes.append(f"{path}: {when} dates it can't read (like {raw!r}, on {key})")
+    shown = set()
+    for n in notes:
+        kind = n.split(" (like ")[0]
+        if kind in shown:
+            continue
+        shown.add(kind)
         print(f"stories: {n}", file=sys.stderr)
     return list(stories.values())
 
@@ -98,8 +137,11 @@ def census(stories):
         teams[s["team"] or "(no team)"] = teams.get(s["team"] or "(no team)", 0) + 1
     pts = sum(s["points"] or 0 for s in stories)
     unpointed = sum(1 for s in stories if s["points"] is None)
+    dated = [d for s in stories for d in (s.get("start"), s.get("due")) if d]
     print(f"{len(stories)} stories, {pts:g} points ({unpointed} without), {len(teams)} teams: "
           + ", ".join(f"{t} {n}" for t, n in sorted(teams.items(), key=lambda x: -x[1])))
+    print(f"dates: {sum(1 for s in stories if s.get('start'))} with a start, {sum(1 for s in stories if s.get('due'))} with a due date"
+          + (f", from {min(dated)} to {max(dated)}" if dated else ""))
 
 
 def brief():
@@ -108,7 +150,8 @@ def brief():
     except OSError:
         sys.exit(f"stories: nothing read yet ({OUT}): run stories.py EXPORT.csv first")
     for s in stories:
-        tags = ", ".join(x for x in [s["team"], f"{s['points']:g}pt" if s["points"] is not None else "", s["status"]] if x)
+        when = (s.get("start") or "") + ("→" + s["due"] if s.get("due") else "")
+        tags = ", ".join(x for x in [s["team"], f"{s['points']:g}pt" if s["points"] is not None else "", s["status"], when] if x)
         links = (" blocks " + " ".join(s["blocks"]) if s["blocks"] else "") + (" blocked by " + " ".join(s["blocked_by"]) if s["blocked_by"] else "")
         print(f"{s['key']} [{tags}] {s['summary']}{links}")
         if s["description"]:

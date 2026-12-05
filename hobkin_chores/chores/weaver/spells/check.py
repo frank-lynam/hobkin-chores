@@ -112,15 +112,21 @@ def write_draft(epics, orphans, stories):
             name = (stories.get(k) or {}).get("team") or "no team"
             t[name] = t.get(name, 0) + 1
         return ", ".join(f"{n} ({c})" for n, c in sorted(t.items(), key=lambda x: -x[1]))
-    lines = ["# Epics: draft", "", "| Epic | Goal | Stories | Size | Teams | Depends on |", "|---|---|---|---|---|---|"]
+    def dates(keys):
+        """The span of the stories' own dates in Jira (earliest start or due to latest), or '-'."""
+        ds = [d for k in keys for d in ((stories.get(k) or {}).get("start"), (stories.get(k) or {}).get("due")) if d]
+        return f"{min(ds)} to {max(ds)}" if ds else "-"
+    lines = ["# Epics: draft", "", "| Epic | Goal | Stories | Size | Teams | Dates (Jira) | Depends on |",
+             "|---|---|---|---|---|---|---|"]
     for e in epics:
         keys = e.get("stories") or []
         lines.append(f"| {e.get('id')} {e.get('name')} | {e.get('goal')} | {len(keys)} | {size(keys)} | {teams(keys)} | "
-                     f"{', '.join(e.get('depends_on') or []) or '-'} |")
+                     f"{dates(keys)} | {', '.join(e.get('depends_on') or []) or '-'} |")
     for e in epics:
         keys = e.get("stories") or []
         lines += ["", f"## {e.get('id')}: {e.get('name')}", "", f"**Goal:** {e.get('goal')}", "",
-                  f"**Size:** {size(keys)} · **Teams:** {teams(keys)} · **Depends on:** {', '.join(e.get('depends_on') or []) or 'nothing'}", ""]
+                  f"**Size:** {size(keys)} · **Teams:** {teams(keys)} · **Dates (Jira):** {dates(keys)} · "
+                  f"**Depends on:** {', '.join(e.get('depends_on') or []) or 'nothing'}", ""]
         lines += [f"- {k} [{(stories.get(k) or {}).get('team') or 'no team'}] {(stories.get(k) or {}).get('summary', '(not fetched)')}" for k in keys]
     if orphans:
         lines += ["", "## Orphans", ""]
