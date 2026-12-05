@@ -50,6 +50,6 @@
   "config": {
     "idle_prompt": null,
     "safe_mode": true,
-    "output_limit": 600000
+    "output_limit": 2000000
   }
 }

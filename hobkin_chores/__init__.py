@@ -19,7 +19,7 @@ each, and never let the brooms multiply.
 
 from __future__ import annotations
 
-__version__ = "0.4.1"
+__version__ = "0.4.2"
 
 import json
 import os

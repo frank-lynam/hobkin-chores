@@ -50,17 +50,30 @@ proposing better ones.
    "blocks" links), and prints a short census (teams, points, how many have
    none). If it can't find the team or points column, it says what's close: set
    `team_field` or `points_field` to the right name, or ask her.
-2. **Read them all at once:** `spells/stories.py --brief` prints every story (with its team, points, status and dates) on a
-   line or two. A few hundred stories fit in your context together, and one pass
-   over everything finds better epics than summarising pieces. Over about a
-   thousand, send brownies to summarise batches (by component, say) and design
-   the epics from their summaries. When two structures both look good, send two
-   forks (`brownie` with `fork: true`) to draft one each, and show her both.
-3. **Draft:** write `$HOBKIN_WORK/weaver/epics.json`:
-   `{"epics": [{"id": "E1", "name": "...", "goal": "...", "stories": ["ABC-12", ...], "depends_on": ["E3"]}], "orphans": [{"key": "ABC-9", "why": "..."}]}`
-   Then `spells/check.py`: it checks every story is in exactly one epic or an
-   orphan, the dependencies exist and don't loop, and writes the draft she reads,
-   `$HOBKIN_WORK/weaver/DRAFT.md`. Fix what it finds and run it again.
+2. **Read them all at once:** `spells/stories.py --brief` lists every story on one
+   line (key, team, points, status, dates, summary, the start of its description,
+   its "blocks" links) and says how big the listing is: about 70 tokens a story, so
+   1,000 to 2,000 stories is roughly 70k to 150k tokens. One pass over everything
+   finds better epics than summarising pieces, so if it fits in about half your
+   context, read it whole. If not, `--short` leaves the descriptions out (a third
+   the size); failing that, send brownies to summarise batches (by component or
+   fix version) and design the epics from their summaries. When two structures
+   both look good, send two forks (`brownie` with `fork: true`) to draft one each,
+   and show her both.
+3. **Draft:** write `$HOBKIN_WORK/weaver/epics.json`. With a thousand or two
+   stories, don't list them all: give each epic **rules** for the stories it takes,
+   and name only the ones the rules don't settle:
+   `{"epics": [{"id": "E1", "name": "...", "goal": "...", "match": [{"field": "fix_versions", "is": "8.62"}, {"field": "summary", "contains": "upgrade"}], "stories": ["ABC-12"], "except": ["ABC-40"], "depends_on": ["E3"]}], "orphans": [{"key": "ABC-9", "why": "..."}]}`
+   A rule is a field (summary, description, labels, components, fix_versions,
+   team, status, type) that `is` or `contains` a value; an epic takes a story when
+   any of its rules match, and transitions often show up exactly as a fix version,
+   a label or a component. A story named in `stories` (or the orphans) stays there
+   whatever the rules say; `except` keeps one out. Then `spells/check.py`: it
+   checks every story ends up in exactly one epic or the orphans (and names any
+   that two epics' rules both match), that dependencies exist and don't loop, and
+   writes the draft she reads, `$HOBKIN_WORK/weaver/DRAFT.md`, with each epic's
+   rules, stories, size, teams and dates. Fix what it finds and run it again; skim
+   what each rule caught, since a rule that's too broad is the easy mistake.
 4. **Review with her:** give her the draft's summary in chat (the epics, a line
    each, and the orphans) and where the full draft is. Revise until she's happy.
 5. **Write the plan:** `spells/project.py --dry-run`, then `spells/project.py`,
@@ -82,8 +95,9 @@ proposing better ones.
 ## Later runs
 
 Read the new export, then fold new stories into the existing epics and keep their ids,
-so the plan in Project doesn't reshuffle every time: `spells/check.py` warns when
-an approved epic disappears or a story moves. A genuinely new goal gets a new
+so the plan in Project doesn't reshuffle every time. The rules do most of it:
+`spells/check.py` says how many stories are new and how many the rules placed, names
+the rest, and warns when an approved epic disappears or a story moves. A genuinely new goal gets a new
 epic with a new id. Say what changed since the last plan in a few lines.
 
 ## Care

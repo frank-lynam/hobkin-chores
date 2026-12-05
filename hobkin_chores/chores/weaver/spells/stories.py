@@ -3,7 +3,8 @@
 Export, CSV (all fields); over 1,000 issues Jira exports in batches, so give them all), into
 $HOBKIN_WORK/weaver/stories.jsonl, one story a line, with a census. Read-only but for that file.
 
-  --brief  print the stories already read, a line or two each, for reading them all at once
+  --brief  print the stories already read, a line each, for reading them all at once (and how big that is)
+  --short  the same without the descriptions: a third the size, for a smaller context
 
 Jira's CSV repeats a column for each value of a many-valued field (Labels, Component/s, Fix Version/s, issue links),
 names custom fields "Custom field (Story Points)", and puts links in columns like "Outward issue link (Blocks)": all
@@ -144,24 +145,29 @@ def census(stories):
           + (f", from {min(dated)} to {max(dated)}" if dated else ""))
 
 
-def brief():
+def brief(short=False):
+    """Every story on one line (key, team, points, status, dates, summary, the start of its description, its blocks
+    links), for reading them all at once; then the census, and about how many tokens this listing is."""
     try:
         stories = [json.loads(ln) for ln in open(OUT, encoding="utf-8") if ln.strip()]
     except OSError:
         sys.exit(f"stories: nothing read yet ({OUT}): run stories.py EXPORT.csv first")
+    size = 0
     for s in stories:
         when = (s.get("start") or "") + ("→" + s["due"] if s.get("due") else "")
         tags = ", ".join(x for x in [s["team"], f"{s['points']:g}pt" if s["points"] is not None else "", s["status"], when] if x)
-        links = (" blocks " + " ".join(s["blocks"]) if s["blocks"] else "") + (" blocked by " + " ".join(s["blocked_by"]) if s["blocked_by"] else "")
-        print(f"{s['key']} [{tags}] {s['summary']}{links}")
-        if s["description"]:
-            print(f"    {s['description'][:300]}")
+        links = (" | blocks " + " ".join(s["blocks"]) if s["blocks"] else "") + (" | blocked by " + " ".join(s["blocked_by"]) if s["blocked_by"] else "")
+        desc = "" if short or not s["description"] else " — " + s["description"][:160] + ("…" if len(s["description"]) > 160 else "")
+        line = f"{s['key']} [{tags}] {s['summary']}{desc}{links}"
+        size += len(line) + 1
+        print(line)
     census(stories)
+    print(f"(this listing is about {size // 4:,} tokens" + ("" if short else "; --short leaves the descriptions out") + ")")
 
 
 def main(argv):
-    if "--brief" in argv:
-        return brief()
+    if "--brief" in argv or "--short" in argv:
+        return brief(short="--short" in argv)
     if not argv:
         sys.exit(__doc__)
     stories = read(argv)

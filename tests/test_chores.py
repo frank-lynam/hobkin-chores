@@ -121,7 +121,7 @@ def jira_date(d, time=False):
 
 def export_row(i):
     desc = ("A long one, with commas, and\nlines of its own.\n" + "word " * 900) if i == 1 else f"story {i}, plainly"
-    return [f"story {i}", f"ABC-{i}", str(10000 + i), "Story", "To Do", "api" if i % 2 else "", "", "billing", "",
+    return [f"story {i}", f"ABC-{i}", str(10000 + i), "Story", "To Do", "api" if i % 2 else "web", "", "billing", "",
             desc, TEAMS[i % 3], "" if i % 7 == 0 else str(i % 5 + 1), f"ABC-{i + 1}" if i % 10 == 0 else "", "",
             f"ABC-{i - 1}" if i % 10 == 1 and i > 1 else "",
             "sometime" if i == 9 else jira_date(_date(2027, 2, 1) + _td(days=i)) if i % 4 == 0 else "",      # a start
@@ -245,6 +245,58 @@ with tempfile.TemporaryDirectory() as tmp:
     check("[weaver] the draft shows each epic's dates from Jira", "| Dates (Jira) |" in draft and "2027-02-" in draft)
     r = sp("project.py", "--dry-run", env={**wenv, "CHORE_SCHEDULE": "none"})
     check("[weaver] schedule = none: the structure only", "structure only" in r.stdout, r.stdout)
+    r = sp("stories.py", "--brief")
+    lines = [ln for ln in r.stdout.splitlines() if ln.startswith("ABC-")]
+    short = sp("stories.py", "--short").stdout
+    check("[weaver] --brief is a line a story and says how big it is; --short leaves descriptions out",
+          len(lines) == 230 and "tokens" in r.stdout and len(short) < len(r.stdout) and " — " not in short, r.stdout[-200:])
+    ruled = {"epics": [{"id": "E1", "name": "API to v2 transition", "goal": "g", "match": [{"field": "labels", "is": "api"}],
+                        "stories": ["ABC-2"]},
+                       {"id": "E2", "name": "Web cut over", "goal": "g", "match": [{"field": "labels", "is": "web"}],
+                        "except": ["ABC-2"], "depends_on": ["E1"]}],
+             "orphans": [{"key": "ABC-230", "why": "a one-off"}]}
+    json.dump(ruled, open(os.path.join(tmp, "weaver", "epics.json"), "w"))
+    r = sp("check.py")
+    draft = open(os.path.join(tmp, "weaver", "DRAFT.md")).read()
+    check("[weaver] rules: epics take stories by field, named ones win, orphans stay orphans; the draft shows the rules",
+          r.returncode == 0 and "all accounted for" in r.stdout and '**Takes:** stories where labels is "api"' in draft
+          and "| E1 API to v2 transition | g | 116 |" in draft and "| E2 Web cut over | g | 113 |" in draft, r.stdout + draft[:400])
+    r = sp("project.py")
+    check("[weaver] the plan holds what the rules took", r.returncode == 0 and "2 epics, 229 stories" in r.stdout, r.stdout + r.stderr)
+    clash = {"epics": ruled["epics"] + [{"id": "E3", "name": "x", "goal": "y", "match": [{"field": "summary", "contains": "story 1"}]}]}
+    json.dump(clash, open(os.path.join(tmp, "weaver", "epics.json"), "w"))
+    r = sp("check.py")
+    check("[weaver] a story two epics' rules both take is named, to settle; project.py won't write until it is",
+          r.returncode == 1 and "matches the rules of" in r.stdout and sp("project.py").returncode != 0, r.stdout[-400:])
+
+# --- weaver at scale: 2,000 stories, two exports of 1,000
+with tempfile.TemporaryDirectory() as tmp:
+    import time as _time  # noqa: E402
+    files = []
+    for n, rng in (("a.csv", range(1, 1001)), ("b.csv", range(1001, 2001))):
+        path = os.path.join(tmp, n)
+        with open(path, "w", encoding="utf-8-sig", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(HEADER)
+            w.writerows(export_row(i) for i in rng)
+        files.append(path)
+    big = {**os.environ, "HOBKIN_WORK": tmp, "CHORE_START": "2027-01-04", "CHORE_PLAN_NAME": "Big"}
+    run_ = lambda name, *a: subprocess.run([sys.executable, os.path.join(spells, name), *a], env=big,
+                                           capture_output=True, text=True, timeout=120)
+    t0 = _time.time()
+    r1 = run_("stories.py", *files)
+    rb = run_("stories.py", "--brief")
+    json.dump({"epics": [{"id": "E1", "name": "API to v2 transition", "goal": "g", "match": [{"field": "labels", "is": "api"}]},
+                         {"id": "E2", "name": "Web cut over", "goal": "g", "match": [{"field": "labels", "is": "web"}],
+                          "depends_on": ["E1"]}]}, open(os.path.join(tmp, "weaver", "epics.json"), "w"))
+    r2, r3 = run_("check.py"), run_("project.py")
+    took = _time.time() - t0
+    m = re.search(r"about ([\d,]+) tokens", rb.stdout)
+    toks = int(m.group(1).replace(",", "")) if m else 0
+    check(f"[weaver] 2,000 stories: read, listed, checked and planned in {took:.1f}s; the listing fits one big context "
+          f"(about {toks:,} tokens)", r1.returncode == 0 and "2000 stories" in r1.stdout and r2.returncode == 0
+          and "2 epics, 2000 stories" in r3.stdout and took < 60 and 0 < toks < 250000,
+          (r1.stdout[-200:], r2.stdout[-200:], r3.stdout[-200:], r3.stderr[-200:]))
 
 print("FAILED" if failed else "ALL PASSED")
 sys.exit(1 if failed else 0)

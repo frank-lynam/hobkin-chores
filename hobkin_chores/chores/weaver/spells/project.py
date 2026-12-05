@@ -121,7 +121,12 @@ def main(argv):
         approved = json.load(open(os.path.join(WORK, "epics.json"), encoding="utf-8"))
     except (OSError, ValueError) as e:
         sys.exit(f"project: {e} (fetch the stories, write epics.json and run check.py first)")
-    epics = approved.get("epics") or []
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from check import resolve                       # the same stories the draft showed: named, and taken by rules
+    members, problems = resolve(approved, stories)
+    if problems:
+        sys.exit("project: run check.py and settle these first:\n" + "\n".join(problems[:20]))
+    epics = [{**e, "stories": members.get(e["id"]) or []} for e in approved.get("epics") or []]
     name = setting("PLAN_NAME", "Project plan")
     mode = setting("SCHEDULE", "jira").lower()
     scheduled, dated = mode != "none", mode == "jira"
