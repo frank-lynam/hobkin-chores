@@ -40,6 +40,37 @@ proposing better ones.
   a few hundred stories. An epic of two stories is probably part of another; an
   epic of eighty is probably two changes.
 
+## Thin stories: reading the clues
+
+Expect bad data: often a title and a date and little else, no labels, no
+description. That's normal, and the job is still to find the structure; it just
+takes detective work, and some guessing. Do it well:
+
+- **Use every clue the export has.** `--brief` shows them: the words in the titles
+  (version numbers, system and product names, verbs like migrate, retire, cut over,
+  automate), **who** did it (the assignee: with no team field, the same few people
+  over the same weeks is often one piece of work), **when** (created and resolved:
+  stories done together in time with related words usually belong together),
+  sprints, the project and key, and the old epic a story was in (a bad epic is
+  still a hint about what someone thought went together).
+- **Ask for context first.** Before drafting, ask her for anything that explains
+  the work: a roadmap, release notes, an architecture overview, a list of the
+  systems. Read what she gives you (files, or pages with `fetch_url`).
+- **Keep a glossary:** `$HOBKIN_WORK/weaver/GLOSSARY.md`, the terms, systems and
+  acronyms in the titles and what you take each to mean. Mark the ones you're
+  guessing, and ask her about those in one batch, the ones the most stories hang
+  on first ("KMS: the key management service, I think; is 'KMS rollover' part of
+  the cloud-native cut-over?"). It stays for the next run, so every run guesses
+  less.
+- **Guess, and say how sure.** Every epic says how sure you are (`confidence`:
+  high, medium, low) and what you grouped it on (`basis`, a line). Stories you
+  placed on a hunch go in its `unsure` list, and show as (?) in the draft and as
+  guesses in the plan. Never present a guess as a fact. A story with no clue at
+  all is an orphan, not a guess.
+- **Ask well.** She knows the context you don't. A few batched, specific
+  questions, each with your best guess and what rides on it, beat a long list or a
+  silent guess. Her answers go in the glossary and in MEMORY.md.
+
 ## How a run goes
 
 1. **Read the export:** she gives you a CSV from Jira (a filter, then Export, CSV
@@ -63,9 +94,10 @@ proposing better ones.
 3. **Draft:** write `$HOBKIN_WORK/weaver/epics.json`. With a thousand or two
    stories, don't list them all: give each epic **rules** for the stories it takes,
    and name only the ones the rules don't settle:
-   `{"epics": [{"id": "E1", "name": "...", "goal": "...", "match": [{"field": "fix_versions", "is": "8.62"}, {"field": "summary", "contains": "upgrade"}], "stories": ["ABC-12"], "except": ["ABC-40"], "depends_on": ["E3"]}], "orphans": [{"key": "ABC-9", "why": "..."}]}`
+   `{"epics": [{"id": "E1", "name": "...", "goal": "...", "confidence": "medium", "basis": "titles name the 8.62 upgrade; the same three people, March to May", "match": [{"field": "summary", "contains": "8.62"}], "stories": ["ABC-12"], "unsure": ["ABC-12"], "except": ["ABC-40"], "depends_on": ["E3"]}], "orphans": [{"key": "ABC-9", "why": "..."}]}`
    A rule is a field (summary, description, labels, components, fix_versions,
-   team, status, type) that `is` or `contains` a value; an epic takes a story when
+   team, status, type) that `is` or `contains` a value (with thin stories, the
+   summary is usually the field that works); an epic takes a story when
    any of its rules match, and transitions often show up exactly as a fix version,
    a label or a component. A story named in `stories` (or the orphans) stays there
    whatever the rules say; `except` keeps one out. Then `spells/check.py`: it
@@ -82,7 +114,8 @@ proposing better ones.
    summary tasks with the stories under them, teams are resources, and the dates
    are Jira's own (schedule = jira): a story with a start and a due date spans
    them, one with a start only starts no earlier than it, one with a due date
-   only must finish by it (Project flags the ones that can't). Stories with no
+   only must finish by it (Project flags the ones that can't), and one resolved
+   in Jira is done, finishing the day it was resolved. Stories with no
    dates are scheduled from their points ({{points_per_day}} a day, or
    {{unpointed_days}} days without points), each team's one after another within
    an epic, after the epics it depends on. It keeps the approved epics

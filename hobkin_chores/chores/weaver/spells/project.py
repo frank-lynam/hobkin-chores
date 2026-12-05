@@ -66,6 +66,31 @@ def when(s):
     return pick("start"), pick("due")
 
 
+def resolved(s):
+    """When the story was done (Jira's Resolved), as a date, or None."""
+    return datetime.strptime(s["resolved"], "%Y-%m-%d").date() if s.get("resolved") else None
+
+
+def back_workdays(d, n):
+    """The working day n - 1 working days before d (n rounded up): where an n-day task finishing on d starts."""
+    n = int(-(-n // 1))
+    while n > 1:
+        d -= timedelta(days=1)
+        if d.weekday() < 5:
+            n -= 1
+    return d
+
+
+def began(s, days, dated):
+    """When a story starts in the plan, if its own dates say: its start, else (done) its length back from when it was
+    resolved; None when it has neither (it's scheduled)."""
+    if not dated:
+        return None
+    a, _ = when(s)
+    r = resolved(s)
+    return a or (back_workdays(r, days) if r else None)
+
+
 def plan(epics, stories, per_day, unpointed, start, dated):
     """(days per story, the predecessor of each undated story within its epic and team, and each epic's (start,
     finish) in working days from the plan's start): the schedule Project will work out from this file. With `dated`,
@@ -74,8 +99,9 @@ def plan(epics, stories, per_day, unpointed, start, dated):
     for k, s in stories.items():
         a, d = when(s) if dated else (None, None)
         days[k] = workdays(a, d) if a and d and d >= a else (s["points"] / per_day if s["points"] else unpointed)
-        if a:
-            fixed[k] = offset(start, a)
+        b = began(s, days[k], dated)
+        if b:
+            fixed[k] = offset(start, b)
     prev, span = {}, {}
     order, done = [], set()
     by_id = {e["id"]: e for e in epics}
@@ -131,7 +157,8 @@ def main(argv):
     mode = setting("SCHEDULE", "jira").lower()
     scheduled, dated = mode != "none", mode == "jira"
     per_day, unpointed = float(setting("POINTS_PER_DAY", "1")), float(setting("UNPOINTED_DAYS", "3"))
-    own = sorted(d for s in stories.values() for d in [when(s)[0]] if d) if dated else []
+    own = sorted(d for s in stories.values()
+                 for d in [began(s, (s["points"] / per_day if s.get("points") else unpointed), dated)] if d) if dated else []
     start = (datetime.strptime(setting("START", ""), "%Y-%m-%d").date() if setting("START", "")
              else own[0] if own else next_monday())
     if start.weekday() >= 5:                            # a plan starts on a working day
@@ -179,7 +206,7 @@ def main(argv):
     url = (os.environ.get("CHORE_JIRA_URL") or "").rstrip("/")
 
     def task(uid, title, outline, level, *, summary=False, dur_days=None, notes=None, link=None, preds=(),
-             begins=None, due=None):
+             begins=None, due=None, done=None):
         t = sub(tasks, q("Task"))
         sub(t, q("UID"), uid)
         sub(t, q("ID"), uid)
@@ -193,6 +220,10 @@ def main(argv):
             sub(t, q("DurationFormat"), 7)
             sub(t, q("Estimated"), 0 if scheduled else 1)
         sub(t, q("Summary"), 1 if summary else 0)
+        if done:                                        # resolved in Jira: finished, on the day it was
+            sub(t, q("PercentComplete"), 100)
+            sub(t, q("ActualStart"), f"{begins}T08:00:00")
+            sub(t, q("ActualFinish"), f"{done}T17:00:00")
         if begins or due:                               # Jira's own dates: start no earlier than, finish no later than
             sub(t, q("ConstraintType"), 4 if begins else 7)
             sub(t, q("ConstraintDate"), f"{begins}T08:00:00" if begins else f"{due}T17:00:00")
@@ -225,9 +256,14 @@ def main(argv):
         for m, k in enumerate(e.get("stories") or [], 1):
             s = stories.get(k) or {"summary": "(not fetched)", "points": None, "team": ""}
             a, d = when(s) if dated else (None, None)
+            r = resolved(s) if dated else None
+            b = began(s, days.get(k, unpointed), dated) if dated else None
+            unsure = k in (e.get("unsure") or [])
             task(story_uid[k], f"{k} {s['summary']}", f"{n}.{m}", 2, dur_days=days.get(k, unpointed) if scheduled else 1,
-                 begins=a, due=d,
-                 notes=", ".join(x for x in [s.get("team") or "", f"{s['points']:g} points" if s.get("points") is not None else "no points"] if x),
+                 begins=b, due=d if not r else None, done=r if b else None,
+                 notes=", ".join(x for x in [s.get("team") or "", s.get("assignee") or "",
+                                             f"{s['points']:g} points" if s.get("points") is not None else "no points",
+                                             "placed in this epic by a guess" if unsure else ""] if x),
                  link=(k, f"{url}/browse/{k}") if url else None,
                  preds=[story_uid[prev[k]]] if scheduled and k in prev else ())
             if s.get("team") in res_uid:

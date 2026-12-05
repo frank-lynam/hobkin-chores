@@ -86,7 +86,9 @@ def read(paths):
         except OSError as e:
             sys.exit(f"stories: can't read {path}: {e}")
         col = {k: columns(header, k) for k in ("Issue key", "Summary", "Description", "Status", "Issue Type", "Labels",
-                                               "Component/s", "Fix Version/s")}
+                                               "Component/s", "Fix Version/s", "Assignee", "Reporter", "Created",
+                                               "Resolved", "Sprint", "Epic Link", "Parent", "Parent summary",
+                                               "Project name", "Resolution")}
         if not col["Issue key"] or not col["Summary"]:
             sys.exit(f"stories: {path} has no 'Issue key' and 'Summary' columns: is it a Jira CSV export? "
                      f"(its columns: {', '.join(header[:12])}...)")
@@ -117,7 +119,14 @@ def read(paths):
                             "labels": values(row, col["Labels"]), "components": values(row, col["Component/s"]),
                             "fix_versions": values(row, col["Fix Version/s"]),
                             "blocks": values(row, blocks), "blocked_by": values(row, blocked_by),
-                            "start": as_date((values(row, starts) or [""])[0]), "due": as_date((values(row, dues) or [""])[0])}
+                            "start": as_date((values(row, starts) or [""])[0]), "due": as_date((values(row, dues) or [""])[0]),
+                            # thin stories: who, when and where are clues to what goes with what
+                            "assignee": (values(row, col["Assignee"]) or [""])[0], "reporter": (values(row, col["Reporter"]) or [""])[0],
+                            "created": as_date((values(row, col["Created"]) or [""])[0]),
+                            "resolved": as_date((values(row, col["Resolved"]) or [""])[0]),
+                            "resolution": (values(row, col["Resolution"]) or [""])[0],
+                            "sprints": values(row, col["Sprint"]), "project": (values(row, col["Project name"]) or [""])[0],
+                            "old_epic": (values(row, col["Epic Link"]) or values(row, col["Parent summary"]) or values(row, col["Parent"]) or [""])[0]}
             for when in ("start", "due"):
                 raw = (values(row, starts if when == "start" else dues) or [""])[0]
                 if raw and not stories[key][when]:
@@ -141,6 +150,10 @@ def census(stories):
     dated = [d for s in stories for d in (s.get("start"), s.get("due")) if d]
     print(f"{len(stories)} stories, {pts:g} points ({unpointed} without), {len(teams)} teams: "
           + ", ".join(f"{t} {n}" for t, n in sorted(teams.items(), key=lambda x: -x[1])))
+    has = lambda k: sum(1 for s in stories if s.get(k))
+    print(f"to go on: {has('description')} with a description, {has('labels')} labels, {has('components')} components, "
+          f"{has('fix_versions')} fix versions, {has('assignee')} an assignee, {has('sprints')} a sprint, "
+          f"{has('old_epic')} an old epic, {has('resolved')} resolved")
     print(f"dates: {sum(1 for s in stories if s.get('start'))} with a start, {sum(1 for s in stories if s.get('due'))} with a due date"
           + (f", from {min(dated)} to {max(dated)}" if dated else ""))
 
@@ -155,7 +168,11 @@ def brief(short=False):
     size = 0
     for s in stories:
         when = (s.get("start") or "") + ("→" + s["due"] if s.get("due") else "")
-        tags = ", ".join(x for x in [s["team"], f"{s['points']:g}pt" if s["points"] is not None else "", s["status"], when] if x)
+        done = f"done {s['resolved']}" if s.get("resolved") else ""
+        who = s.get("assignee") or ""
+        sprint = (s.get("sprints") or [""])[-1]
+        tags = ", ".join(x for x in [s["team"], who, f"{s['points']:g}pt" if s["points"] is not None else "", s["status"], when,
+                                     done, sprint, f"was in {s['old_epic']}" if s.get("old_epic") else ""] if x)
         links = (" | blocks " + " ".join(s["blocks"]) if s["blocks"] else "") + (" | blocked by " + " ".join(s["blocked_by"]) if s["blocked_by"] else "")
         desc = "" if short or not s["description"] else " — " + s["description"][:160] + ("…" if len(s["description"]) > 160 else "")
         line = f"{s['key']} [{tags}] {s['summary']}{desc}{links}"

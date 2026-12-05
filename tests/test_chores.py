@@ -260,7 +260,7 @@ with tempfile.TemporaryDirectory() as tmp:
     draft = open(os.path.join(tmp, "weaver", "DRAFT.md")).read()
     check("[weaver] rules: epics take stories by field, named ones win, orphans stay orphans; the draft shows the rules",
           r.returncode == 0 and "all accounted for" in r.stdout and '**Takes:** stories where labels is "api"' in draft
-          and "| E1 API to v2 transition | g | 116 |" in draft and "| E2 Web cut over | g | 113 |" in draft, r.stdout + draft[:400])
+          and "| E1 API to v2 transition | g | ? | 116 |" in draft and "| E2 Web cut over | g | ? | 113 |" in draft, r.stdout + draft[:400])
     r = sp("project.py")
     check("[weaver] the plan holds what the rules took", r.returncode == 0 and "2 epics, 229 stories" in r.stdout, r.stdout + r.stderr)
     clash = {"epics": ruled["epics"] + [{"id": "E3", "name": "x", "goal": "y", "match": [{"field": "summary", "contains": "story 1"}]}]}
@@ -268,6 +268,48 @@ with tempfile.TemporaryDirectory() as tmp:
     r = sp("check.py")
     check("[weaver] a story two epics' rules both take is named, to settle; project.py won't write until it is",
           r.returncode == 1 and "matches the rules of" in r.stdout and sp("project.py").returncode != 0, r.stdout[-400:])
+
+# --- weaver with thin stories: a title, who, and when; nothing else
+with tempfile.TemporaryDirectory() as tmp:
+    thin = os.path.join(tmp, "thin.csv")
+    with open(thin, "w", encoding="utf-8-sig", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["Summary", "Issue key", "Assignee", "Created", "Resolved", "Custom field (Epic Link)"])
+        for i in range(1, 41):
+            w.writerow([("Upgrade KMS to 8.62" if i % 2 else "Move billing jobs to k8s") + f" part {i}", f"OPS-{i}",
+                        ["ana", "bo", "cy"][i % 3], jira_date(_date(2026, 6, 1) + _td(days=i), True),
+                        jira_date(_date(2026, 7, 1) + _td(days=i), True) if i <= 10 else "", "OPS-500" if i % 5 == 0 else ""])
+    tenv = {**os.environ, "HOBKIN_WORK": tmp, "CHORE_PLAN_NAME": "Thin"}
+    tsp = lambda name, *a: subprocess.run([sys.executable, os.path.join(spells, name), *a], env=tenv,
+                                          capture_output=True, text=True, timeout=60)
+    r = tsp("stories.py", thin)
+    rows = [json.loads(ln) for ln in open(os.path.join(tmp, "weaver", "stories.jsonl"))] if r.returncode == 0 else []
+    check("[weaver] a thin export (title, who, when) reads, and the census says how little there is to go on",
+          len(rows) == 40 and "0 with a description, 0 labels" in r.stdout and "40 an assignee" in r.stdout
+          and "10 resolved" in r.stdout and rows[0]["assignee"] == "bo" and rows[0]["resolved"] == "2026-07-02"
+          and rows[4]["old_epic"] == "OPS-500", r.stdout + r.stderr)
+    b = tsp("stories.py", "--brief").stdout
+    check("[weaver] --brief shows the clues: who, when it was done, the old epic",
+          "OPS-1 [bo, done 2026-07-02] Upgrade KMS to 8.62 part 1" in b and "was in OPS-500" in b, b[:300])
+    json.dump({"epics": [{"id": "E1", "name": "8.61 to 8.62 transition", "goal": "on 8.62", "confidence": "high",
+                          "basis": "titles say 8.62", "match": [{"field": "summary", "contains": "8.62"}]},
+                         {"id": "E2", "name": "Legacy to k8s cut over", "goal": "jobs on k8s",
+                          "match": [{"field": "summary", "contains": "k8s"}], "unsure": ["OPS-2"]}]},
+              open(os.path.join(tmp, "weaver", "epics.json"), "w"))
+    r = tsp("check.py")
+    d = open(os.path.join(tmp, "weaver", "DRAFT.md")).read()
+    check("[weaver] the draft says how sure each epic is and why, and marks the hunches; a missing confidence is flagged",
+          "| high |" in d and "**How sure:** high: titles say 8.62" in d and "- (?) OPS-2 [" in d
+          and "1 placed on a hunch" in d and "E2 has no confidence" in r.stdout and "E2 has no basis" in r.stdout, r.stdout + d[:500])
+    r = tsp("project.py")
+    root = ET.parse(os.path.join(tmp, "weaver", "Thin.xml")).getroot()
+    ns = {"p": "http://schemas.microsoft.com/project"}
+    byname = {(t.findtext("p:Name", namespaces=ns) or "").split(" ")[0]: t for t in root.findall("p:Tasks/p:Task", ns)}
+    one, two = byname.get("OPS-1"), byname.get("OPS-2")
+    check("[weaver] a story resolved in Jira is done in the plan, finishing the day it was; a hunch says so",
+          one is not None and one.findtext("p:PercentComplete", namespaces=ns) == "100"
+          and one.findtext("p:ActualFinish", namespaces=ns) == "2026-07-02T17:00:00"
+          and "placed in this epic by a guess" in (two.findtext("p:Notes", namespaces=ns) or ""), r.stdout + r.stderr)
 
 # --- weaver at scale: 2,000 stories, two exports of 1,000
 with tempfile.TemporaryDirectory() as tmp:

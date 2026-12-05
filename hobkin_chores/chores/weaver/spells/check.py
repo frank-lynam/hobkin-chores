@@ -105,6 +105,13 @@ def main():
         for k in ("id", "name", "goal"):
             if not e.get(k):
                 problems.append(f"epic {e.get('id') or e.get('name') or '?'} has no {k}")
+        if e.get("confidence") not in ("high", "medium", "low"):
+            warnings.append(f"epic {e.get('id')} has no confidence (high, medium or low)")
+        if not e.get("basis"):
+            warnings.append(f"epic {e.get('id')} has no basis (what you grouped it on)")
+        for k in e.get("unsure") or []:
+            if k not in (members.get(e.get("id")) or []):
+                warnings.append(f"epic {e.get('id')} is unsure about {k}, which isn't in it")
         if not members.get(e.get("id")):
             problems.append(f"epic {e.get('id')} has no stories" + (" (its rules match none)" if e.get("match") else ""))
         for key in members.get(e.get("id")) or []:
@@ -173,23 +180,34 @@ def write_draft(epics, members, orphans, stories):
         """The span of the stories' own dates in Jira (earliest start or due to latest), or '-'."""
         ds = [d for k in keys for d in ((stories.get(k) or {}).get("start"), (stories.get(k) or {}).get("due")) if d]
         return f"{min(ds)} to {max(ds)}" if ds else "-"
-    lines = ["# Epics: draft", "", "| Epic | Goal | Stories | Size | Teams | Dates (Jira) | Depends on |",
-             "|---|---|---|---|---|---|---|"]
+    hunches = sum(len(e.get("unsure") or []) for e in epics)
+    lines = ["# Epics: draft", "", f"{sum(len(m) for m in members.values())} stories in {len(epics)} epics; "
+             f"{hunches} placed on a hunch (marked ?); {len(orphans)} orphans.", "",
+             "| Epic | Goal | Sure | Stories | Size | Teams | Dates (Jira) | Depends on |",
+             "|---|---|---|---|---|---|---|---|"]
     for e in epics:
         keys = members.get(e.get("id")) or []
-        lines.append(f"| {e.get('id')} {e.get('name')} | {e.get('goal')} | {len(keys)} | {size(keys)} | {teams(keys)} | "
-                     f"{dates(keys)} | {', '.join(e.get('depends_on') or []) or '-'} |")
+        lines.append(f"| {e.get('id')} {e.get('name')} | {e.get('goal')} | {e.get('confidence') or '?'} | {len(keys)} | "
+                     f"{size(keys)} | {teams(keys)} | {dates(keys)} | {', '.join(e.get('depends_on') or []) or '-'} |")
     rule = lambda r: f"{r.get('field')} {'is' if 'is' in r else 'contains'} \"{r.get('is', r.get('contains'))}\""
     for e in epics:
         keys = members.get(e.get("id")) or []
-        lines += ["", f"## {e.get('id')}: {e.get('name')}", "", f"**Goal:** {e.get('goal')}", ""]
+        lines += ["", f"## {e.get('id')}: {e.get('name')}", "", f"**Goal:** {e.get('goal')}", "",
+                  f"**How sure:** {e.get('confidence') or 'not said'}" + (f": {e['basis']}" if e.get("basis") else ""), ""]
         if e.get("match"):
             lines += [f"**Takes:** stories where " + " or ".join(rule(r) for r in e["match"])
                       + (f", except {', '.join(e['except'])}" if e.get("except") else ""), ""]
         lines += [
                   f"**Size:** {size(keys)} · **Teams:** {teams(keys)} · **Dates (Jira):** {dates(keys)} · "
                   f"**Depends on:** {', '.join(e.get('depends_on') or []) or 'nothing'}", ""]
-        lines += [f"- {k} [{(stories.get(k) or {}).get('team') or 'no team'}] {(stories.get(k) or {}).get('summary', '(not fetched)')}" for k in keys]
+        unsure = set(e.get("unsure") or [])
+
+        def row(k):
+            st = stories.get(k) or {}
+            clues = ", ".join(x for x in [st.get("team") or "", st.get("assignee") or "",
+                                          f"done {st['resolved']}" if st.get("resolved") else ""] if x) or "no team"
+            return f"- {'(?) ' if k in unsure else ''}{k} [{clues}] {st.get('summary', '(not fetched)')}"
+        lines += [row(k) for k in keys]
     if orphans:
         lines += ["", "## Orphans", ""]
         for o in orphans:
